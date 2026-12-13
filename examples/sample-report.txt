@@ -1,0 +1,241 @@
+AC Information Security  |  https://www.acsecurity.eu
+Use Watchroot at your own risk. Verify findings before taking action.
+
+WARNING  Missing tools limit scan coverage
+  Install bpftool to run 5 eBPF checks.
+  Watchroot can still run the remaining checks.
+
+WATCHROOT   /   1.0.2    Live Linux '/ (simulated example)'
+Scan time 2026-12-13T21:29:53.628170+00:00
+Signatures r1    99 paths    98 hashes
+Database trust: bundled seed, unsigned
+Mode deep | Native packages off
+Default web directories found: /var/www
+
+01   Known rootkit and worm paths 
+     55808 Trojan - Variant A.........................   NO MATCH 
+     Adore Rootkit....................................   NO MATCH 
+     AjaKit Rootkit...................................   NO MATCH 
+     Ambient (ark) Rootkit............................   NO MATCH 
+     aPa Kit..........................................   NO MATCH 
+     Apache Worm......................................   NO MATCH 
+     Balaur Rootkit...................................   NO MATCH 
+     BeastKit Rootkit.................................   NO MATCH 
+     beX2 Rootkit.....................................   NO MATCH 
+     BOBKit Rootkit...................................   NO MATCH 
+     CiNIK Worm (Slapper.B variant)...................   NO MATCH 
+     Devil RootKit....................................   NO MATCH 
+     Dica-Kit Rootkit.................................   NO MATCH 
+     Duarawkz Rootkit.................................   NO MATCH 
+     Enye LKM.........................................   NO MATCH 
+     Flea Linux Rootkit...............................   NO MATCH 
+     Fu Rootkit.......................................   NO MATCH 
+     GasKit Rootkit...................................   NO MATCH 
+     HjC Kit..........................................   NO MATCH 
+     ignoKit Rootkit..................................   NO MATCH 
+     Jynx Rootkit.....................................   NO MATCH 
+     KBeast Rootkit...................................   NO MATCH 
+     Kitko Rootkit....................................   NO MATCH 
+     Knark Rootkit....................................   NO MATCH 
+     ld-linuxv.so Rootkit.............................   NO MATCH 
+     Lockit / LJK2 Rootkit............................   NO MATCH 
+     Mood-NT Rootkit..................................   NO MATCH 
+     MRK Rootkit......................................   NO MATCH 
+     Ni0 Rootkit......................................   NO MATCH 
+     Ohhara Rootkit...................................   NO MATCH 
+     Oz Rootkit.......................................   NO MATCH 
+     Phalanx Rootkit..................................   NO MATCH 
+     Phalanx2 Rootkit.................................   NO MATCH 
+     Portacelo Rootkit................................   NO MATCH 
+     R3dstorm Toolkit.................................   NO MATCH 
+     RH-Sharpe's Rootkit..............................   NO MATCH 
+     RSHA's Rootkit...................................   NO MATCH 
+     SHV4 Rootkit.....................................   NO MATCH 
+     SHV5 Rootkit.....................................   NO MATCH 
+     Sin Rootkit......................................   NO MATCH 
+     Slapper Worm.....................................   NO MATCH 
+     Sneakin Rootkit..................................   NO MATCH 
+     Suckit Rootkit...................................   NO MATCH 
+     Superkit Rootkit.................................   NO MATCH 
+     T0rn Rootkit.....................................   NO MATCH 
+     TBD (Telnet BackDoor)............................   NO MATCH 
+     TeLeKiT Rootkit..................................   NO MATCH 
+     trNkit Rootkit...................................   NO MATCH 
+     Trojanit Kit.....................................   NO MATCH 
+     URK Rootkit......................................   NO MATCH 
+     VcKit Rootkit....................................   NO MATCH 
+     Volc Rootkit.....................................   NO MATCH 
+     zaRwT.KiT Rootkit................................   NO MATCH 
+     ZK Rootkit.......................................   NO MATCH 
+
+02   Malware hashes 
+     BPFDoor..........................................   NO MATCH 
+     Gafgyt...........................................   NO MATCH 
+     Kaiji............................................   NO MATCH 
+     Kinsing..........................................   NO MATCH 
+     Mirai............................................   NO MATCH 
+     Mozi.............................................   NO MATCH 
+     P2Pinfect........................................   NO MATCH 
+     Socks5Systemz....................................   NO MATCH 
+     Symbiote.........................................   NO MATCH 
+     Tsunami..........................................   NO MATCH 
+     XorDDoS..........................................   NO MATCH 
+
+03   Potential webshells 
+     ASP request passed to execution..................   NO MATCH 
+     JSP request passed to execution..................   NO MATCH 
+     PHP encoded evaluation...........................   NO MATCH 
+     PHP request passed to execution..................   NO MATCH 
+     Python request passed to execution...............   NO MATCH 
+
+04   Hidden files and directories 
+     apache config....................................   NO MATCH 
+        1 .htaccess file inspected, 1 with recognized syntax and execute bits set.
+     deceptive name...................................   NO MATCH 
+     hidden directory.................................       INFO 1
+     hidden program...................................    WARNING 1
+     hidden writable file.............................   NO MATCH 
+
+05   Startup and persistence 
+     device rule......................................   NO MATCH 
+     download to shell................................   NO MATCH 
+     global preload...................................   NO MATCH 
+     module autoload..................................   NO MATCH 
+     shell network redirection........................   NO MATCH 
+     startup ownership................................   NO MATCH 
+     startup temp link................................   NO MATCH 
+     startup temp reference...........................   NO MATCH 
+     systemd generator................................   NO MATCH 
+     systemd timer....................................   NO MATCH 
+     systemd unit.....................................    WARNING 1
+        1 files inspected
+     world writable startup...........................   NO MATCH 
+
+06   Authentication and accounts 
+     additional uid zero..............................   NO MATCH 
+     empty password field.............................   NO MATCH 
+     login script.....................................   NO MATCH 
+     pam exec.........................................   NO MATCH 
+     privileged group.................................   NO MATCH 
+     ssh key policy...................................   NO MATCH 
+     sudo policy......................................   NO MATCH 
+
+07   Filesystem permissions 
+     file capabilities................................   NO MATCH 
+     home permissions.................................   NO MATCH 
+     recent change....................................   NO MATCH 
+     risky setid......................................   NO MATCH 
+     ssh permissions..................................       HIGH 1
+     system permissions...............................   NO MATCH 
+     temporary directory permissions..................   NO MATCH 
+     temporary program................................   NO MATCH 
+     writable search path.............................   NO MATCH 
+
+08   Processes and memory 
+     Executable and startup anomalies.................       HIGH 1
+     Executable memory mappings.......................   NO MATCH 
+     io uring.........................................   OBSERVED 
+        0 visible ring descriptors
+     loader override..................................   NO MATCH 
+     tracer...........................................   NO MATCH 
+
+09   Network connections 
+     Socket correlation...............................       HIGH 1
+
+10   Process and socket cross-view 
+     cgroup view......................................   OBSERVED 
+        Simulated cgroup v2 snapshots
+     process views....................................   NO MATCH 
+        Two simulated samples
+     socket views.....................................   NO MATCH 
+        Simulated TCP comparison
+
+11   Kernel modules and integrity 
+     kernel lockdown..................................   OBSERVED 
+        Mode integrity
+     kernel taint.....................................   NO MATCH 
+        No taint flags set
+     Module view differences..........................   NO MATCH 
+     module policy....................................       SKIP 
+        No module policy supplied
+     signature enforcement............................   OBSERVED 
+        Module signature parameter (sig_enforce) is on
+
+12   eBPF and tracing interfaces 
+     bpf attachments.................................. UNAVAILABLE 
+     bpf helpers...................................... UNAVAILABLE 
+     bpf links........................................ UNAVAILABLE 
+     bpf maps......................................... UNAVAILABLE 
+     bpf programs..................................... UNAVAILABLE 
+     kprobes..........................................   NO MATCH 
+     tracing callbacks................................   NO MATCH 
+
+13   Capabilities and namespaces 
+     capabilities.....................................       HIGH 1
+        One process with sensitive capabilities
+     isolation........................................   OBSERVED 
+        Simulated Linux host
+     namespaces.......................................   OBSERVED 
+        No namespace differences in this example
+
+14   Package verification   skipped
+
+15   Kernel release 
+     Upstream kernel comparison.......................     REVIEW 
+      Running kernel  '6.12.29-1-amd64'
+      Upstream stable  7.3.8    bundled snapshot as of 2026-12-13
+      Base version is older than upstream stable.
+      Latest in matching series  6.12.121
+      Vendor or custom build. Numeric comparisons may miss backports. Check distribution updates for security fixes.
+
+16   Baseline changes   skipped
+
+17   Coverage gaps 1
+      'eBPF inventory' 'bpftool is unavailable in the system directories. 5 eBPF checks could not run.'
+
+EVIDENCE   /   highest priority first
+
+001 HIGH ssh_permissions '/home/demo/.ssh/authorized_keys'
+      mode "0666"
+      uid 1001
+      gid 1001
+      reasons ["Writable by all users"]
+      Verify the intended owner, shared groups, ACLs and local policy before changing access.
+
+002 HIGH process '/var/www/.build-helper'
+      pid 381
+      tcp established {'ip': '192.0.2.18', 'port': 42400} -> {'ip': '198.51.100.27', 'port': 443}
+      file_findings ["hidden_program", "systemd_unit"]
+      signals ["sensitive effective capabilities on non-root process"]
+      startup_files ["/etc/systemd/system/example.service"]
+      context {"uid": 1001, "caps": ["CAP_SYS_ADMIN"], "different": [], "tracer": 0, "rings": 0, "loader": {}}
+      related_tests ["capabilities"]
+      nonlocal_tcp true
+      Verify process identity, service configuration, namespace, expected privileges and socket ownership.
+
+003 WARNING systemd_unit '/etc/systemd/system/example.service'
+      line 2
+      target "/var/www/.build-helper"
+      reasons ["temporary or hidden execution path"]
+      sha256 "9a319dfba99ced2b81e2981c0fee706217da7f58cec817576c461353047307d8"
+      Verify the command, service account, target and parent directory.
+
+004 WARNING hidden_program '/var/www/.build-helper'
+      mode "0755"
+      reason "Hidden file with an ELF header or executable script marker"
+      sha256 "ed8b08c60b3c3208f02763d082c0aad440cb62658ec1f60a7e69765514baa683"
+      Confirm who created the entry and whether its location and permissions are expected.
+
+005 INFO hidden_directory '/tmp/.sample-cache'
+      mode "0700"
+      reason "Hidden directory at the top of a shared temporary area"
+      Confirm who created the entry and whether its location and permissions are expected.
+
+SCAN SUMMARY
+Hidden entries reviewed 4   Permission checks 12
+Recognized X11 socket setup references 4
+Files 7   Processes 21   Socket records 5   Elapsed 0.00s
+HIGH 2   MEDIUM 2   INFO 1   Gaps 1
+5 checks unavailable or unsupported. Review test details.
+Assessment HIGH  | Exit 2
+Incomplete coverage. Review gaps above.
