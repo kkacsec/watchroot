@@ -140,31 +140,68 @@ def inspect(scan):
         if code not in (0,1) or (code and not rows) or errors:
             scan.problem('package_changes',manager,'incomplete verification or unrecognized output')
         scan.counts['package_differences']=len(rows)
-        scan.note('package_changes','NO MATCH',f'{manager} reported {len(rows)} file differences')
-        rows.sort(key=lambda r:(r[2],not r[0].startswith(('/bin/','/sbin/','/usr/')),r[0]))
-        for path,reason,config in rows[:MAX_LINES]:
-            scan.alert('info' if config else 'medium','package_changes',path,
-                       manager=manager,change=reason,configuration=config,
-                       review='Check local customizations, diversions and updates against trusted package records.')
-        if len(rows)>MAX_LINES:
-            scan.problem('package_changes',manager,'details capped at 250 paths')
+        summarize(scan,manager,rows)
     except (ToolError,OSError) as err:
         scan.note('package_changes','UNAVAILABLE',str(err))
         scan.problem('package_changes',manager,err)
+    scan.monitor.stage('Package owners')
     try:
         candidates=scan.owned_candidates | scan.startup_candidates
         missing=ownership(manager,candidates)
         scan.counts.update(ownership_checked=len(candidates),unowned=len(missing))
         scan.note('unowned_program','NO MATCH',f'{len(scan.owned_candidates)} executable paths checked')
         scan.note('unowned_startup','NO MATCH',f'{len(scan.startup_candidates)} startup paths checked')
-        for path in sorted(missing)[:MAX_LINES]:
+        ordered=sorted(missing,key=lambda p:(p not in scan.owned_candidates,p))
+        for path in ordered[:MAX_LINES]:
             program=path in scan.owned_candidates
             scan.alert('medium' if program else 'info',
                        'unowned_program' if program else 'unowned_startup',path,manager=manager,
                        review='Check locally installed programs or custom startup policy against deployment records.')
+        scan.counts['ownership_omitted']=max(0,len(missing)-MAX_LINES)
         if len(missing)>MAX_LINES:
-            scan.problem('unowned_program',manager,'ownership details capped at 250 paths')
-            scan.mark_rule('unowned_startup')
+            omitted=ordered[MAX_LINES:]
+            programs=sum(p in scan.owned_candidates for p in omitted)
+            scan.alert('medium' if programs else 'info','unowned_program' if programs else 'unowned_startup',
+                       'Additional unowned files',manager=manager,omitted=len(omitted),programs=programs,
+                       review='Individual details capped. Review native ownership records.')
     except (ToolError,OSError) as err:
         scan.problem('unowned_program',manager,err)
         scan.mark_rule('unowned_startup')
+
+ROUTINE={'/usr/share/doc/':'documentation','/usr/share/man/':'manuals',
+         '/usr/share/locale/':'translations'}
+CRITICAL=('/bin/','/sbin/','/lib/','/lib64/','/usr/bin/','/usr/sbin/','/usr/lib/',
+          '/usr/lib64/','/usr/local/bin/','/etc/ld.so','/etc/systemd/','/etc/init.d/',
+          '/etc/cron','/etc/pam','/etc/ssh/','/etc/sudoers','/etc/passwd','/etc/shadow',
+          '/etc/group','/etc/security/','/etc/udev/')
+
+
+def summarize(scan,manager,rows):
+    """Classify the full result first. Budget limits on detail never erase severity."""
+    buckets={}
+    individual=[]
+    for path,change,config in rows:
+        kind=next((v for k,v in ROUTINE.items() if path.startswith(k)),None)
+        if (kind and change=='missing' and not config and '/..' not in path
+                and not path.endswith(('.so','.service','.sh','.py'))):
+            buckets.setdefault(kind,[]).append(path)
+        else:
+            individual.append((path,change,config))
+    individual.sort(key=lambda r:(not r[0].startswith(CRITICAL),r[2],r[0],r[1]))
+    omitted=individual[MAX_LINES:]
+    scan.counts.update(package_displayed=min(len(individual),MAX_LINES),
+                       package_grouped=sum(map(len,buckets.values())),package_omitted=len(omitted))
+    scan.note('package_changes','NO MATCH',
+              f'{manager} reported {len(rows)} file differences, {scan.counts["package_displayed"]} detailed, '
+              f'{scan.counts["package_grouped"]} grouped, {len(omitted)} omitted')
+    advice='Check local customizations, diversions and updates against trusted package records.'
+    for path,change,config in individual[:MAX_LINES]:
+        scan.alert('info' if config else 'medium','package_changes',path,manager=manager,
+                   change=change,configuration=config,review=advice)
+    for name,paths in sorted(buckets.items()):
+        scan.alert('info','package_changes','Missing '+name,manager=manager,count=len(paths),
+                   examples=sorted(paths)[:4],review='Check the image build policy for intentionally removed data.')
+    if omitted:
+        scan.alert('medium' if any(not r[2] for r in omitted) else 'info','package_changes',
+                   'Additional package differences',manager=manager,omitted=len(omitted),
+                   review='Review the complete local package verification output. Individual evidence is capped.')

@@ -114,7 +114,7 @@ class LiveReport(Fixture):
         for suffix in ('txt','html'):
             args.extend(['--output',str(self.work/('scan.'+suffix))])
         with patch.object(w.sys,'argv',args),patch.object(w.Scan,'disk',redirected), \
-             patch.object(w.Scan,'live',w.runtime.bpf),patch.object(tools,'SYSTEM',str(self.work)), \
+             patch.object(w.Scan,'live',w.runtime.bpf),patch('watchroot_lib.kernel_ids.probe',return_value={}),patch.object(tools,'SYSTEM',str(self.work)), \
              patch.object(w.runtime,'run',wraps=tools.run) as called, \
              contextlib.redirect_stdout(io.StringIO()) as stdout,contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(w.main(),2)

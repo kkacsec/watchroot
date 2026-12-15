@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+from . import c2_schema
 import hmac
 from http.client import HTTPException
 import json
@@ -158,14 +159,17 @@ def pin():
     der = base64.b64decode(match[1],validate=True) if match else b""
     if len(der)!=44 or not der.startswith(bytes.fromhex("302a300506032b6570032100")):
         raise ValueError("invalid Ed25519 public key")
+    if (config['repository'] != 'kkacsec/watchroot' or
+            digest(key) != '084edaf083775f0c885233fd0691174de1501ab10f03a2daf4ae23f92e5db8f6'):
+        raise ValueError("unexpected publisher repository or key fingerprint")
     return config
 
 
-def verify(config, checksum, signature):
+def verify(config, checksum, signature, prefix=FORMAT):
     """Verify the signed database digest. Use regular input for Ed25519 one-shot mode."""
     with tempfile.TemporaryDirectory() as td:
         message = Path(td)/"message"
-        message.write_bytes((FORMAT+"\n"+checksum).encode("ascii"))
+        message.write_bytes((prefix+"\n"+checksum).encode("ascii"))
         if not isinstance(signature,str) or len(signature)!=88:
             raise ValueError("invalid signature encoding")
         raw = base64.b64decode(signature,validate=True)
@@ -289,19 +293,22 @@ def load_database(override=None):
     return env["payload"]["database"], "verified Ed25519"
 
 
-def download(repo):
+def download(repo, filename="signatures.json"):
+    if filename not in ("signatures.json","c2.json"):
+        raise ValueError("unknown update file")
+    limit=MAX if filename=="signatures.json" else c2_schema.C2_MAX
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):
             raise ValueError("unexpected GitHub redirect")
-    url = f"https://raw.githubusercontent.com/{ensure_repo(repo)}/main/signatures.json"
+    url = f"https://raw.githubusercontent.com/{ensure_repo(repo)}/main/{filename}"
     try:
-        with build_opener(NoRedirect()).open(Request(url,headers={"User-Agent":"Watchroot/1.0.2"}),timeout=30) as resp:
+        with build_opener(NoRedirect()).open(Request(url,headers={"User-Agent":"Watchroot/1.1"}),timeout=30) as resp:
             if resp.status!=200:
                 raise ValueError("GitHub did not return a complete update")
-            raw = resp.read(MAX+1)
+            raw = resp.read(limit+1)
     except HTTPException as e:
         raise ValueError(f"download failed: {e}") from e
-    if len(raw)>MAX:
+    if len(raw)>limit:
         raise ValueError("download exceeds size limit")
     return raw
 
@@ -317,6 +324,12 @@ def update():
             atomic(STATE/"previous.json",pretty(old))
             atomic(INSTALLED,raw)
         added = len(new["payload"]["sources"])-len(old["payload"]["sources"])
-        return dict(status="updated" if changed else "current",revision=stamp(new),added=added,
+        from . import c2
+        try:
+            network = c2.refresh(config)
+        except c2.ERRORS as err:
+            network, _ = c2.load()
+            network.update(update="failed", error=str(err))
+        return dict(c2=network, status="updated" if changed else "current",revision=stamp(new),added=added,
                     repository=config["repository"],sha256=new["sha256"],verified=True,
                     kernel_as_of=new["payload"]["database"].get("kernel",{}).get("as_of"))

@@ -89,7 +89,7 @@ class Startup(Fixture):
         stderr=Terminal()
         stdout=io.StringIO() if machine else stderr
         with patch.object(w.sys,'argv',command),patch.object(w.Scan,'disk',redirected), \
-             patch.object(w.Scan,'live',w.runtime.bpf),patch.object(w.tools,'SYSTEM',str(self.work)), \
+             patch.object(w.Scan,'live',w.runtime.bpf),patch('watchroot_lib.kernel_ids.probe',return_value={}),patch.object(w.tools,'SYSTEM',str(self.work)), \
              patch.dict(os.environ,NO_COLOR='1'),contextlib.redirect_stdout(stdout), \
              contextlib.redirect_stderr(stderr):
             self.assertEqual(w.main(),2)

@@ -88,7 +88,9 @@ class Tests(unittest.TestCase):
 
     def test_live_reader(self):
         pid=Path('/proc')/str(os.getpid())
-        with patch.object(Path,'iterdir',return_value=[pid]), patch.object(w.Scan,'modules'):
+        with patch.object(Path,'iterdir',return_value=[pid]), patch.object(w.Scan,'modules'), \
+                patch.object(w.c2,'load',return_value=({'ips':1,'domains':0,'active':1,'status':'ready'},
+                                                        {'192.0.2.1':{'confidence':'medium'}})):
             s=w.Scan()
             s.live()
             self.assertEqual(s.counts['processes'],1)

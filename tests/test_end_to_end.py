@@ -50,6 +50,10 @@ class Combined(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for mock in (patch.object(w.sys,'argv',self.args),
                          patch.object(w.feed,'update',return_value=dict(status='current',revision=1)),
+                         patch.object(w.releases,'check',return_value=dict(status='unavailable',
+                             installed=w.VERSION,cached=False,detail='Offline fixture.')),
+                         patch.object(w.c2,'load',return_value=({'ips':1,'domains':0,'active':1,'status':'ready'},
+                             {'192.0.2.1':{'confidence':'medium'}})),
                          patch.object(w.packages,'choose',return_value='dpkg'),
                          patch.object(w.tools,'executable',return_value='/usr/bin/fixture'),
                          patch.object(w.Scan,'disk',walk),patch.object(w.Scan,'modules',module_fixture),

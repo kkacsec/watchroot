@@ -216,12 +216,15 @@ def hidden(scan, path, mode, directory, *, startup=False, web=False, prefix=b'',
 
 
 def open_parent(base, path):
+    from . import scope
+    scope.guard(path)
     fd = os.dup(base)
     try:
         for component in path[1:].split('/')[:-1]:
             child = os.open(component, DIR, dir_fd=fd)
             os.close(fd)
             fd = child
+            scope.checked_fd(fd,path)
         return fd
     except BaseException:
         os.close(fd)
@@ -249,9 +252,10 @@ def permission(scan, path, meta, rule, *, expected=None, private=False, director
             issues.append('Other users can list or traverse the home directory')
         if rule == 'ssh_permissions' and directory and mode & 0o077:
             issues.append('SSH directory allows group or other access')
-    if expected is not None and meta.st_uid != expected:
-        issues.append('Unexpected owner UID, expected '+str(expected))
-        level = 'high' if expected == 0 or level == 'high' else 'medium'
+    owners=expected if isinstance(expected,set) else {expected}
+    if expected is not None and meta.st_uid not in owners:
+        issues.append('Unexpected owner UID, expected '+','.join(map(str,sorted(owners))))
+        level = 'high' if owners == {0} or level == 'high' else 'medium'
     if issues:
         scan.alert(level,rule,path,mode=f'{mode:04o}',uid=meta.st_uid,gid=meta.st_gid,
                    reasons=issues,review='Verify the intended owner, shared groups, ACLs and local policy before changing access.')
@@ -293,6 +297,18 @@ def audit(scan, base, homes, live):
             continue
         shallow.append(path)
         ssh = path+'/.ssh'
+        if isinstance(owner,set) and len(owner)>1:
+            scan.inventory.setdefault('shared_homes',[]).append(dict(path=path,uids=sorted(owner)))
+            scan.note('home_permissions','OBSERVED',f"{len(scan.inventory['shared_homes'])} shared home directories")
+            try:
+                fd=open_parent(base,path)
+                try:
+                    owner=os.stat(path.rsplit('/',1)[1],dir_fd=fd,follow_symlinks=False).st_uid
+                finally:
+                    os.close(fd)
+            except OSError as err:
+                scan.problem('ssh_permissions',path,err)
+                continue
         if check(ssh, 'ssh_permissions', True, owner):
             check(ssh+'/authorized_keys', 'ssh_permissions', expected=owner)
             for name in PRIVATE_KEYS:
@@ -304,6 +320,8 @@ def audit(scan, base, homes, live):
             try:
                 with os.scandir(fd) as entries:
                     for item in entries:
+                        if scan.full and not scan.boundary.allowed(prefix+item.name):
+                            continue
                         if not item.name.startswith('.') and not deceptive(item.name):
                             continue
                         try:

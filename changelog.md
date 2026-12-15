@@ -1,8 +1,18 @@
-# Watchroot signature changelog
+# Watchroot changelog
 
 [AC Information Security](https://www.acsecurity.eu) · [Watchroot usage guide](USAGE.md)
 
 To update from your Watchroot directory, run `python3 -I -B watchroot.py update`. To check the installed revision and signature, run `python3 -I -B watchroot.py check-signatures`.
+
+## Watchroot 1.1 — 15 December 2026
+
+- Added `check-version` and a GitHub version check during explicit updates. Ordinary scans can show a cached notice for seven days. Scanner upgrades remain manual.
+- Added full local file scanning, streaming hashes for large files and interactive progress estimates across scan modes.
+- Added independently signed C2 snapshots. Watchroot checks connected peers for exact IP matches and can check domain names in local network history supplied by the user. Existing clients continue using the original core database.
+- **C2 r1** includes one IP address and two domains as of 14 December 2026. This snapshot expires at 00:00 UTC on 22 December 2026.
+- Expanded process and kernel coverage and made evidence limitations visible. Added three [NVISO ZQAgent sample hashes](https://blog.nviso.eu/2026/11/23/artex-fog0003-zqagent-backdoor/) as scanner rules outside r2 and contextual web script checks. These indicators do not establish ARTEX attribution.
+- Refined loopback script alerts, shared home ownership, repeated workers and missing documentation. Preserved detailed JSON evidence.
+- The core database, signing key and r2 history remain unchanged.
 
 ## r2 — 14 December 2026
 
