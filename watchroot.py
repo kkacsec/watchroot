@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchroot 1.0.2 — on-demand Linux host triage. Python 3.9+."""
+"""Watchroot 1.1 — on-demand Linux host triage. Python 3.9+."""
 import argparse
 import contextlib
 import io
@@ -14,7 +14,7 @@ import stat
 import sys
 from pathlib import Path
 
-VERSION = '1.0.2'
+VERSION = '1.1'
 
 START = """/etc/ld.so.preload /etc/ld.so.conf.d /etc/systemd/system
 /usr/lib/systemd/system /lib/systemd/system /etc/init.d /etc/rc.local
@@ -137,7 +137,8 @@ try:
     from watchroot_lib import runtime as runtime
     from watchroot_lib import crossview as cross
     from watchroot_lib import packages as packages
-    from watchroot_lib import tools
+    from watchroot_lib import tools, contacts, c2, evidence, scope, releases
+    from watchroot_lib.progress import Monitor
 finally:
     sys.path.pop(0)
 DEFAULT_DB = feed.SEED
@@ -197,10 +198,10 @@ GROUPS = {3:BOOT_RULES | rules.BOOT,
           6:policy.HIDDEN_RULES,
           7:(policy.PERMISSION_RULES - rules.AUTH) | rules.PERMS | {'temporary_program','risky_setid'},
           8:{policy.KERNEL_TEST},9:{'added','changed','missing_or_unreadable'},
-          10:rules.AUTH,11:{SOCKET_TEST},12:{'process_views','socket_views','cgroup_view'},
+          10:rules.AUTH,11:{SOCKET_TEST,contacts.LIVE,contacts.LOGS},12:{'process_views','socket_views','cgroup_view'},
           13:runtime.TRACE_RULES,14:runtime.NAMESPACE_RULES,15:packages.RULES}
 BY_RULE={name:i for i,group in GROUPS.items() for name in group}
-BY_RULE.update(known_path=0,family_hash=1,hash_match=1,webshell=2,process=4,module_view_difference=5)
+BY_RULE.update(web_agent_marker=2,web_script_cluster=2,known_path=0,family_hash=1,hash_match=1,webshell=2,process=4,module_view_difference=5)
 LEVELS = ['high','medium','info']
 COLORS = {'HIGH':91,'WARNING':93,'INFO':96,'NO MATCH':92,'PARTIAL':93,'SKIP':90,
           'UNSUPPORTED':90,'UNAVAILABLE':93,'OBSERVED':96,'APPROVED':96}
@@ -234,7 +235,7 @@ def preflight(deep, verify_packages):
             action = ('Restore dpkg-query from the dpkg package' if name == 'dpkg-query'
                       else 'Install '+name)
             warnings.append(dict(tool=name, status='missing', affects=purpose,
-                                 message=f'{action} to run {purpose}.'))
+                                 message=f'{action} to run {purpose}.' + (' Trying a limited kernel ID inventory.' if name=='bpftool' else '')))
         except (tools.ToolError, OSError):
             warnings.append(dict(tool=name, status='unavailable', affects=purpose,
                                  message=f'Cannot use {name} for {purpose}. Check its location, owner and permissions.'))
@@ -277,8 +278,10 @@ def finding_keys(item):
 
 
 def checks(report, incomplete):
-    labels={0:set(ARTIFACTS.values()),1:set(FAMILIES.values()),2:{label for label,_ in WEB_RULES}}
+    labels={0:set(ARTIFACTS.values()),1:set(FAMILIES.values()),2:{label for label,_ in WEB_RULES}|{'web_agent_marker','web_script_cluster'}}
     labels.update({i:set(names) for i,names in GROUPS.items()})
+    if report.get("supplemental_zqagent"):
+        labels[1].add("ZQAgent")
     if report['hashes']:
         labels[1].add('Custom hashes')
     matched={}
@@ -327,10 +330,23 @@ def checks(report, incomplete):
 def display(r, *, include_banner=True):
     if include_banner:
         banner(r.get('tool_warnings', []), sys.stdout)
+        for line in releases.lines(r.get('application')):
+            print(line)
     print(paint('WATCHROOT   /   '+VERSION, '1;96'), '   Live Linux' if r['live'] else '   Disk only', ascii(r['root']))
     print('Scan time',r['time'])
     print(f"Signatures r{r['revision']}    {r['path_indicators']} paths    {r['bundled_hashes']} hashes")
     print('Database trust:', r['signature_trust'])
+    if r.get('evidence_trust'):
+        print(r['evidence_trust']['detail'])
+    print('File scope', 'full' if r.get('full') else 'targeted', '| Bytes read',r['counts'].get('bytes_read',0))
+    if r.get('supplemental_zqagent'):
+        print('Additional ZQAgent scanner rules from NVISO',r['supplemental_zqagent'],'hashes outside the signed database')
+    if r.get('c2'):
+        print('C2 inventory',json.dumps(r['c2'],ensure_ascii=True,sort_keys=True))
+    if r.get('full'):
+        print('Excluded entries',json.dumps(r["inventory"].get("excluded",{}),ensure_ascii=True))
+    if r['inventory'].get('bpf_collector'):
+        print('BPF collector',r['inventory']['bpf_collector'])
     print('Mode', 'deep' if r['deep'] else 'standard', '| Native packages', 'requested' if r['verify_packages'] else 'off')
     if not r['building']:
         print('Default web directories found:', ', '.join(r['web_roots']) or 'none (use --extra for custom sites)')
@@ -354,11 +370,11 @@ def display(r, *, include_banner=True):
         for entry in r['approved']:
             print('     ',entry['rule'],ascii(entry['path']),ascii(entry['approval']))
     print(paint('\n17   Coverage gaps','1;36'),len(r['gaps']))
-    for path,error in sorted(r['gaps']):
-        print('     ',ascii(path),ascii(error))
+    for group in evidence.grouped_gaps(r['gaps']):
+        print('     ',group['count'],'x',ascii(group['reason']),ascii(group['paths']))
     if r['findings']:
         print(paint('\nEVIDENCE   /   highest priority first','1;36'))
-    for n,item in enumerate(r['findings'],1):
+    for n,item in enumerate(r.get('grouped_findings',r['findings']),1):
         state = ['HIGH','WARNING','INFO'][LEVELS.index(item['level'])]
         print(f"\n{n:03}", paint(state,COLORS[state]), item['rule'],ascii(item['path']))
         for key,value in item.items():
@@ -392,6 +408,12 @@ def display(r, *, include_banner=True):
 
 class Scan:
     def __init__(self, hashes=(), *, deep=False, config=None, days=7, verify_packages=False):
+        self.full=False
+        self.events=None
+        self.monitor=Monitor(enabled=False)
+        self.c2={}
+        self.boundary=None
+        self.web_groups={}
         self.deep=deep
         self.verify_packages=verify_packages
         self.host=False
@@ -418,13 +440,14 @@ class Scan:
         self.network = []
         self.web_roots = []
         self.alerts = []
+        self.match_ids = {}
         self.gaps = []
         self.incomplete = set()
         self.home_owners = {}
         self.hidden_seen = set()
         self.building = False
         self.extra = []
-        self.counts = dict(files=0, links=0, processes=0, vanished=0, special=0,
+        self.counts = dict(bytes_read=0,reused_hashes=0,ring_processes=0,files=0, links=0, processes=0, vanished=0, special=0,
                            routine_temp_refs=0, hidden_entries=0, permissions=0,
                            isolated_processes=0, powerful_processes=0, io_uring_handles=0)
 
@@ -493,10 +516,15 @@ class Scan:
         digest = meta['sha256']
         self.digests[path]=digest
         rules.inspect_config(self,path,data,meta,startup)
+        if digest in evidence.ZQAGENT and digest not in FAMILIES:
+            self.alert('high','family_hash',path,family="ZQAgent",sha256=digest,source=evidence.AGENT_SOURCE,
+                       origin="scanner rule",review="Verify this file independently. File presence cannot establish execution or ARTEX attribution.")
         if digest in FAMILIES:
             self.alert('high','family_hash',path,family=FAMILIES[digest],sha256=digest,
                        review='Preserve the file and verify this exact sample hash independently.')
         web = web_match(path, data)
+        if any(path.startswith(p+'/') for p in WEB+self.extra) or (self.full and web):
+            evidence.web(self,path,data,digest,web)
         if web:
             self.alert('high' if 'request' in web[0] else 'medium','webshell',path,
                        evidence=web[0],line=web[1],sha256=digest,
@@ -516,6 +544,10 @@ class Scan:
             self.alert('high', 'world_writable_startup', path)
         if elf or b'\x00' in data:
             return
+        if (self.full and not startup and path not in ('/etc/passwd','/etc/ld.so.preload')
+                and not path.startswith(TEMP) and not data.startswith(b'#!')
+                and not any(path==x or path.startswith(x+'/') for x in self.extra)):
+            return
         source = [line.strip() for line in data.splitlines()]
         lines = [line for line in source if line and not line.startswith((b'#', b';'))]
         if path == '/etc/ld.so.preload' and lines:
@@ -528,7 +560,7 @@ class Scan:
                         self.alert('medium','empty_password_field',path,account=os.fsdecode(fields[0]),
                                    review='Check authentication policy and account lock status. An empty field may allow passwordless access.')
                     if fields[2].isdigit() and len(fields[2]) <= 10:
-                        self.home_owners[os.fsdecode(fields[5])] = int(fields[2])
+                        self.home_owners.setdefault(os.fsdecode(fields[5]),set()).add(int(fields[2]))
                 if len(fields) >= 3 and fields[2] == b'0' and fields[0] != b'root':
                     self.alert('high', 'additional_uid_zero', path,
                                account=os.fsdecode(fields[0]))
@@ -554,13 +586,21 @@ class Scan:
                     self.alert('high' if startup else 'medium',
                                'download_to_shell', path, line=n)
                 if b'/dev/tcp/' in line and b'>&' in line:
-                    self.alert('high', 'shell_network_redirection', path, line=n)
+                    level,reason=evidence.tcp(line)
+                    self.alert(level,'shell_network_redirection',path,line=n,reason=reason)
 
     def visit(self, parent, name, path, startup, stable, optional=False, depth=0):
+        if self.full:
+            if not self.boundary.entry(path):
+                return
+            startup=startup or path in self.starts
+            stable=stable or path in self.stable_paths
+            if path in self.extra:
+                self.found_extra.add(path)
         try:
             s = os.stat(name, dir_fd=parent, follow_symlinks=False)
             meta = dict(uid=s.st_uid, gid=s.st_gid, mode=stat.S_IMODE(s.st_mode))
-            if depth == 0 and path in WEB and stat.S_ISDIR(s.st_mode):
+            if path in WEB and stat.S_ISDIR(s.st_mode):
                 self.web_roots.append(path)
             if stat.S_ISDIR(s.st_mode):
                 if not self.building:
@@ -568,56 +608,61 @@ class Scan:
                 if depth >= 40:
                     return self.file_gap(path, 'directory depth limit', startup, stable)
                 fd = os.open(name, DIR, dir_fd=parent)
+                key=None
                 try:
-                    with os.scandir(fd) as entries:
-                        for item in entries:
-                            self.visit(fd, item.name, path+'/'+item.name,
-                                       startup, stable, depth=depth+1)
+                    if self.full:
+                        key=self.boundary.directory(fd,path,s)
+                        if key is None:
+                            return
+                    if self.full and path=='/dev':
+                        self.boundary.omit(path,'devices except shared memory')
+                        self.visit(fd,'shm','/dev/shm',False,False,optional=True,depth=depth+1)
+                    else:
+                        with os.scandir(fd) as entries:
+                            for item in self.monitor.entries(entries):
+                                self.visit(fd, item.name, path+'/'+item.name,
+                                           startup, stable, depth=depth+1)
                 finally:
+                    if key is not None:
+                        self.boundary.active.discard(key)
                     os.close(fd)
                 return
             if stat.S_ISLNK(s.st_mode):
                 meta['link'] = os.readlink(name, dir_fd=parent)
                 self.counts['links'] += 1
                 alias = {'/bin': 'usr/bin', '/sbin': 'usr/sbin'}.get(path)
-                if depth == 0 and (not alias or meta['link'].lstrip('/') != alias):
+                if self.full:
+                    self.boundary.omit(path,'symlink')
+                    if path in self.extra:
+                        self.file_gap(path,'extra path is a symlink',startup,stable)
+                if not self.full and depth == 0 and (not alias or meta['link'].lstrip('/') != alias):
                     self.file_gap(path, 'scope root is a symlink, target skipped', startup, stable)
                 if startup and not self.building:
                     rules.startup_link(self,path,meta['link'])
                 if startup and meta['link'].startswith(TEMP):
                     self.alert('high', 'startup_temp_link', path, target=meta['link'])
             elif stat.S_ISREG(s.st_mode):
-                if s.st_size > LIMIT:
+                if not self.full and s.st_size > LIMIT:
                     return self.file_gap(path, 'over 128 MiB', startup, stable)
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                             dir_fd=parent)
-                with os.fdopen(fd, 'rb') as f:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
-                        return self.file_gap(path, 'type changed', startup, stable)
-                    if not self.building and meta['mode'] & 0o111:
-                        rules.file_caps(self,fd,path,meta)
-                    data = f.read(PREFIX)
-                    h = hashlib.sha256(data)
-                    size = len(data)
-                    while chunk := f.read(1024**2):
-                        size += len(chunk)
-                        if size > LIMIT:
-                            return self.file_gap(path, 'grew over limit', startup, stable)
-                        h.update(chunk)
-                    end = os.fstat(fd)
-                    if (not os.path.samestat(s, end) or size != s.st_size
-                            or end.st_ctime_ns != s.st_ctime_ns):
-                        return self.file_gap(path, 'file changed during read', startup, stable)
-                meta['sha256'] = h.hexdigest()
+                meta['sha256'],data=scope.read_regular(self,parent,name,path,s,LIMIT,PREFIX,rules.file_caps)
+                size=s.st_size
                 self.counts['files'] += 1
+                before=len(self.alerts)
                 self.inspect(path, data, meta, startup, complete=size==len(data))
+                if any(a['rule'] in ('family_hash','hash_match') for a in self.alerts[before:]):
+                    self.match_ids[path]=contacts.file_id(s)
                 rules.recent(self,path,s)
+                if self.full and not stable and len(self.alerts)==before and path not in self.owned_candidates:
+                    self.digests.pop(path,None)
             else:
+                if self.full:
+                    self.boundary.omit(path,'special file')
                 self.counts['special'] += 1
                 return
             if stable:
                 self.files[path] = meta
-                if self.legacy_path:
+                if (self.legacy_path if not self.full else any(
+                        path==x or path.startswith(x+'/') for x in self.legacy_paths)):
                     self.legacy_scope.add(path)
         except FileNotFoundError as e:
             if not optional:
@@ -628,6 +673,9 @@ class Scan:
     def known_paths(self, base, live):
         for path, family in ARTIFACTS.items():
             if path.startswith('/proc/') and not live:
+                continue
+            if self.full and not self.boundary.allowed(path) and not (live and path.startswith('/proc/')):
+                self.gap(path,'known path outside filesystem scope',0,family)
                 continue
             fd = os.dup(base)
             parts = path[1:].split('/')
@@ -670,12 +718,24 @@ class Scan:
         self.host=str(root)=='/'
         homes = []
         base = os.open(root, DIR)
+        token=None
         try:
+            if self.full:
+                try:
+                    self.boundary=scope.Boundary(base,self.host,self)
+                except (OSError,ValueError,IndexError) as err:
+                    self.file_gap('/',"cannot establish filesystem boundaries: "+str(err),True,True)
+                    self.mark_incomplete(0)
+                    return
+                token=scope.BOUNDARY.set(self.boundary)
             paths = START + CORE
             try:
+                scope.guard('/home')
                 home = os.open('home', DIR, dir_fd=base)
                 try:
                     for user in os.listdir(home):
+                        if self.full and not self.boundary.allowed('/home/'+user):
+                            continue
                         if stat.S_ISDIR(os.stat(user, dir_fd=home, follow_symlinks=False).st_mode):
                             homes.append('/home/'+user)
                             paths.append('/home/'+user+'/.ssh/authorized_keys')
@@ -697,7 +757,18 @@ class Scan:
                 self.known_paths(base, str(root)=="/")
                 starts.update(rules.RUNTIME)
                 paths += rules.RUNTIME + WEB + [p.rstrip('/') for p in TEMP] + extra
-            for path in dict.fromkeys(paths):
+            if self.full:
+                self.starts,self.stable_paths,self.legacy_paths=starts,stable_paths,legacy
+                self.found_extra=set()
+                try:
+                    with os.scandir(base) as entries:
+                        for item in self.monitor.entries(entries):
+                            self.visit(base,item.name,'/'+item.name,False,False,depth=1)
+                except OSError as err:
+                    self.file_gap('/',err,True,True)
+                for absent in sorted(set(extra)-self.found_extra):
+                    self.file_gap(absent,'extra path missing or excluded',False,False)
+            for path in self.monitor.entries(iter(() if self.full else dict.fromkeys(paths))):
                 fd = os.dup(base)
                 parts = path[1:].split('/')
                 startup = path in starts
@@ -721,6 +792,7 @@ class Scan:
                 finally:
                     os.close(fd)
             if not building:
+                evidence.finish_web(self)
                 policy.audit(self, base, homes, self.host)
                 rules.finish(self,base)
                 if self.counts.get('htaccess_files'):
@@ -731,6 +803,9 @@ class Scan:
                         detail += f", {recognized} with recognized syntax and execute bits set."
                     self.note('apache_config','NO MATCH',detail)
         finally:
+            if token is not None:
+                scope.BOUNDARY.reset(token)
+                self.boundary.finish()
             os.close(base)
         if '/etc/passwd' not in self.files:
             self.file_gap('/etc/passwd', 'missing Linux root marker', False, True)
@@ -842,6 +917,7 @@ class Scan:
         self.file_findings={}
         for item in self.alerts:
             self.file_findings.setdefault(item['path'],set()).add(item['rule'])
+        self.monitor.stage('Processes')
         self.modules()
         runtime.integrity(self)
         markers=runtime.isolation()
@@ -852,7 +928,10 @@ class Scan:
         except OSError as err:
             self.problem('namespaces','/proc/self/ns',err)
             ns={}
-        table=connections(Path('/proc/net'),lambda path,err:self.problem(SOCKET_TEST,path,err))
+        def socket_gap(path,err):
+            self.problem(SOCKET_TEST,path,err)
+            self.mark_rule(contacts.LIVE)
+        table=connections(Path('/proc/net'),socket_gap)
         self.counts.update(mapped_processes=0,socket_owners=0,sockets=len(table))
         try:
             entries=[p for p in Path('/proc').iterdir() if p.name.isdigit()]
@@ -861,10 +940,17 @@ class Scan:
             self.mark_incomplete(11)
             self.mark_incomplete(14)
             entries=[]
-        for p in entries:
+        owners={}
+        for pos,p in enumerate(entries):
+            self.monitor.step(pos,len(entries))
             try:
                 exe=os.readlink(p/'exe')
                 start=runtime.process_start(p)
+                try:
+                    exe_info=os.stat(p/'exe')
+                    exe_id=[exe_info.st_dev,exe_info.st_ino]
+                except OSError:
+                    exe_id=None
                 pid=int(p.name)
                 context=runtime.observe(self,p,ns,self.deep)
                 maps=None
@@ -875,6 +961,7 @@ class Scan:
                     raise
                 except (OSError,ValueError) as err:
                     self.problem(MAP_TEST,str(p/'maps'),err)
+                context.update(start=start,exe_id=exe_id)
                 streams=['']*3
                 owned={}
                 try:
@@ -892,7 +979,7 @@ class Scan:
                                 if runtime.ring(runtime.text(p/'fdinfo'/name,256*1024)):
                                     context['rings']+=1
                                 else:
-                                    self.note('io_uring','UNAVAILABLE','Unrecognized ring metadata on this kernel.')
+                                    self.problem('io_uring',str(p/'fdinfo'/name),'Unrecognized ring metadata')
                             except FileNotFoundError:
                                 continue
                             except (OSError,ValueError) as err:
@@ -913,6 +1000,17 @@ class Scan:
                 if sockets:
                     self.counts['socket_owners']+=1
                     self.network.append(dict(pid=pid,path=exe,sockets=sockets))
+                if owned:
+                    if exe_id and exe in self.match_ids:
+                        try:
+                            first=contacts.file_id(exe_info)
+                            if first == self.match_ids[exe] == contacts.file_id(os.stat(p/'exe')) and runtime.process_start(p)==start:
+                                context['confirmed_file_match']=True
+                        except OSError:
+                            pass
+                    entity=contacts.identity(self,pid,start,exe,context,maps)
+                    for inode in owned:
+                        owners.setdefault(inode,[]).append(entity)
                 runtime.record(self,pid,exe,context)
                 self.process(pid,exe,streams,maps,sockets,context)
             except (FileNotFoundError,ProcessLookupError):
@@ -921,6 +1019,7 @@ class Scan:
                 self.gap(str(p),err,4)
                 self.mark_incomplete(11)
                 self.mark_incomplete(14)
+        contacts.inspect(self,table,owners)
         if not self.counts['processes']:
             self.gap('/proc','no process executables readable',4)
             self.mark_incomplete(11)
@@ -928,10 +1027,14 @@ class Scan:
         self.note('capabilities','OBSERVED',str(self.counts['powerful_processes'])+' processes with sensitive capabilities')
         self.note('namespaces','OBSERVED',str(self.counts['isolated_processes'])+' processes in different namespaces')
         if self.deep:
-            self.note('io_uring','OBSERVED',str(self.counts['io_uring_handles'])+' visible ring descriptors')
+            self.note('io_uring','OBSERVED',f"{self.counts['io_uring_handles']} visible ring descriptors in {self.counts['ring_processes']} processes")
+            self.monitor.stage('PID views')
             cross.processes(self)
+            self.monitor.stage('TCP views')
             cross.network(self,connections)
+            self.monitor.stage('Tracing')
             runtime.trace(self)
+            self.monitor.stage('eBPF')
             runtime.bpf(self)
 
     def compare(self, old, legacy=False):
@@ -951,11 +1054,11 @@ class Scan:
 def main():
     parser = argparse.ArgumentParser(description=reports.BRAND+'\n'+__doc__+'\n'+reports.DISCLAIMER,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    global ARTIFACTS, FAMILIES
     started = time.monotonic()
-    parser.add_argument('action', choices=['scan','update','baseline','check-signatures'])
+    parser.add_argument('action', choices=['scan','fullscan','update','baseline','check-signatures','check-version'],
+                        help='check-version queries GitHub for a stable release without installing code')
     parser.add_argument('--signatures',type=Path,help='override the active database with trusted local JSON')
-    parser.add_argument('--update',action='store_true',help='verify updates before scanning')
+    parser.add_argument('--update',action='store_true',help='refresh signed data and check the GitHub release before scanning')
     parser.add_argument('--root', default='/', help='mounted Linux root, disables live checks outside /')
     parser.add_argument('--baseline', help='trusted JSON reference to read or create')
     parser.add_argument('--hashes', help='local SHA-256 list, one per line')
@@ -967,7 +1070,16 @@ def main():
     parser.add_argument('--verify-packages',action='store_true',help='verify installed packages on a live host')
     parser.add_argument('--recent-days',type=int,metavar='N',help='recent change window with --deep (default 7)')
     parser.add_argument('--exceptions',type=Path,metavar='FILE',help='explicit local approval policy')
+    parser.add_argument('--full',action='store_true',help='scan eligible local filesystems, including large files (alias: fullscan)')
+    parser.add_argument('--events',type=Path,help='optional local network events JSONL for live deep scans')
     a = parser.parse_args()
+    if a.action=='fullscan':
+        a.full=True
+        a.action='scan'
+    if a.full and a.action!='scan':
+        parser.error('--full is for scan only')
+    if a.events and (not a.deep or a.action!='scan' or os.path.abspath(a.root)!='/'):
+        parser.error('--events requires a live deep scan')
     if a.action!='scan' and (a.deep or a.verify_packages or a.exceptions or a.recent_days is not None):
         parser.error('deep checks, package verification and exception policies are for scan only')
     if a.recent_days is not None and (not a.deep or not 1<=a.recent_days<=365):
@@ -983,8 +1095,8 @@ def main():
         parser.error('--update is for scan only')
     if (a.action == 'update' or a.update) and a.signatures:
         parser.error('cannot combine update with a local signature override')
-    if a.action == 'update' and (a.extra or a.root != '/' or a.hashes or a.baseline):
-        parser.error('update accepts only --json')
+    if a.action in ('update', 'check-version') and (a.extra or a.root != '/' or a.hashes or a.baseline or a.signatures):
+        parser.error(a.action+' accepts only --json')
     root = os.path.abspath(a.root)
     building = a.action == 'baseline'
     live = a.action == 'scan' and root == '/'
@@ -995,17 +1107,50 @@ def main():
             banner(warnings, sys.stderr)
     else:
         banner(warnings, sys.stdout)
+    global ARTIFACTS,FAMILIES
+    previous=ARTIFACTS,FAMILIES
+    with Monitor(live=live,deep=a.deep,full=a.full,packages=a.verify_packages,
+                 update=a.update,enabled=a.action=='scan' or building) as monitor:
+        try:
+            return execute(a,root,live,building,parser,started,warnings,monitor,config)
+        finally:
+            ARTIFACTS,FAMILIES=previous
+
+
+def execute(a,root,live,building,parser,started,warnings,monitor,config):
+    global ARTIFACTS, FAMILIES
+    refresh={}
+    application = None
+    if a.action == 'check-version':
+        application = releases.check(VERSION)
+        if a.json:
+            print(json.dumps(application, indent=2))
+        else:
+            for line in releases.lines(application):
+                print(line)
+        return 2 if application['status'] == 'unavailable' else 0
     if a.action == 'update' or a.update:
+        monitor.stage('Update')
         result = feed.update()
+        refresh=result.get('c2',{})
+        # Check only after the signed update has finished and released the data lock.
+        application = releases.check(VERSION)
+        result['application'] = application
         if a.action == 'update':
             if a.json:
                 print(json.dumps(result))
             else:
                 print(f"Watchroot signatures {result['status']}   r{result['revision']}   {result['added']} new hashes   {result['repository']}")
-                print('SHA-256 and Ed25519 verified')
-            return 0
+                print('Core SHA-256 and Ed25519 verified')
+                print('C2',json.dumps(refresh,sort_keys=True))
+                for line in releases.lines(application):
+                    print(line)
+            return 2 if refresh.get('update')=='failed' else 0
+        monitor.clear()
         if not a.json:
             print(f"Signatures {result['status']}   r{result['revision']}   verified",file=sys.stderr)
+    elif a.action == 'scan':
+        application = releases.cached(VERSION)
     db, trust = feed.load_database(a.signatures)
     ARTIFACTS, FAMILIES = db['paths'], db['sha256']
     if a.action == 'check-signatures':
@@ -1015,8 +1160,9 @@ def main():
             info.update(repository=config['repository'],public_key_sha256=feed.digest(config['public_key'].encode('ascii')))
         ref, origin = policy.kernel_reference(db, trust)
         info.update(kernel=ref, kernel_source=origin)
+        info['c2']=c2.load()[0]
         print(json.dumps(info,indent=2))
-        return 0
+        return 2 if info['c2']['status'] in ('invalid','stale') else 0
     if building and (not a.baseline or a.extra or a.hashes):
         parser.error('baseline requires --baseline and excludes --extra and --hashes')
     for p in a.extra:
@@ -1031,17 +1177,31 @@ def main():
         if not hashes or not all(re.fullmatch('[a-f0-9]{64}', x) for x in hashes):
             parser.error('empty or invalid SHA-256 list')
     scan = Scan(hashes,deep=a.deep,config=config,days=a.recent_days or 7,verify_packages=a.verify_packages)
-    progress('[1/3] Checking files, indicators and permissions')
+    if not a.json:
+        for line in releases.lines(application):
+            print(line, flush=True)
+    scan.full,scan.events,scan.monitor=a.full,a.events,monitor
+    estimate=None
+    if a.full and live and monitor.enabled:
+        try:
+            fs=os.statvfs(root)
+            estimate=(fs.f_blocks-fs.f_bfree)*fs.f_frsize or None
+        except OSError:
+            pass
+    monitor.stage('Files',estimate,scan.counts)
+    if refresh.get('update')=='failed':
+        scan.problem(contacts.LIVE,'C2 refresh',refresh.get('error','refresh failed'))
+        if not a.json:
+            print('C2 refresh failed. Checking installed snapshot.',file=sys.stderr)
     scan.disk(root, a.extra, building)
-    progress('[2/3] Inspecting processes, sockets and kernel modules' if live else '[2/3] Disk only')
     if live:
         scan.live()
         if a.verify_packages:
-            progress('      Verifying native package records')
+            monitor.stage('Package checks')
             packages.inspect(scan)
-    progress('[3/3] Preparing report')
+    monitor.stage('Report')
     if a.baseline and not building:
-        ref = json.loads(Path(a.baseline).read_text())
+        ref = feed.decode(Path(a.baseline).read_bytes())
         if (not isinstance(ref, dict) or ref.get('format') != 'watchroot-1'
                 or not isinstance(ref.get('files'), dict) or not ref['files']
                 or not all(isinstance(v,dict) for v in ref['files'].values())):
@@ -1050,6 +1210,8 @@ def main():
             parser.error('unknown baseline scope')
         scan.compare(ref['files'],legacy='scope' not in ref)
     rules.apply_policy(scan)
+    ungrouped=[dict(a) if a['rule']=='process' else a for a in scan.alerts]
+    evidence.summarize(scan)
     timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
     saved = False
     if building and not scan.gaps:
@@ -1057,12 +1219,20 @@ def main():
             json.dump(dict(format='watchroot-1', scope='1.0', created=timestamp, files=scan.files), f, sort_keys=True)
         saved = True
     scan.alerts.sort(key=lambda x: (['high','medium','info'].index(x['level']), x['path'], x['rule']))
-    for item in scan.alerts:
+    ungrouped.sort(key=lambda x: (['high','medium','info'].index(x['level']), x['path'], x['rule']))
+    for item in scan.alerts+ungrouped:
         item['section'] = AREAS[section(item['rule'])]
         item.setdefault('review', 'Compare with trusted package records and authorized configuration changes before acting.')
     status = 2 if scan.gaps else int(any(x['level'] != 'info' for x in scan.alerts))
     kernel = policy.kernel_status(db, trust, os.uname().release if live else None)
-    report = dict(organization=reports.ORGANIZATION,website=reports.WEBSITE,disclaimer=reports.DISCLAIMER,
+    if live:
+        message='Live evidence depends on local userspace and the kernel. Compromise can hide activity. NO MATCH cannot rule it out.'
+    else:
+        message='File evidence depends on the inspecting host and the supplied filesystem. Live process and network state are outside this scan.'
+    evidence_trust=dict(attested=False,mode='live' if live else 'files',detail=message)
+    report = dict(evidence_trust=evidence_trust,full=a.full,c2=scan.c2,c2_refresh=refresh,gap_groups=evidence.grouped_gaps(scan.gaps),
+                  supplemental_zqagent=len(evidence.ZQAGENT-FAMILIES.keys()),
+                  organization=reports.ORGANIZATION,website=reports.WEBSITE,disclaimer=reports.DISCLAIMER,
                   tool_warnings=warnings,deep=a.deep,verify_packages=a.verify_packages,inventory=scan.inventory,
                   observations=scan.limits,approved=scan.approved,policy_used=bool(a.exceptions),
                   recent_days=(a.recent_days or 7) if a.deep else None,
@@ -1071,8 +1241,12 @@ def main():
                   version=VERSION, time=timestamp, root=root, live=live,
                   baseline_saved=saved, compared=bool(a.baseline and not building),
                   hashes=len(hashes), extra=a.extra, counts=scan.counts,
-                  network=scan.network, findings=scan.alerts, gaps=scan.gaps, exit=status)
-    totals = {k:sum(item['level']==k for item in scan.alerts) for k in LEVELS}
+                  network=scan.network, findings=ungrouped, gaps=scan.gaps, exit=status)
+    if application is not None:
+        report['application'] = application
+    if len(ungrouped)!=len(scan.alerts):
+        report['grouped_findings']=scan.alerts
+    totals = {k:sum(item['level']==k for item in ungrouped) for k in LEVELS}
     assessment = ('HIGH' if totals['high'] else 'WARNING' if totals['medium'] else
                   'PARTIAL' if scan.gaps else 'INFO' if totals['info'] else 'NO MATCH')
     report.update(totals=totals, assessment=assessment, revision=db['revision'],
@@ -1091,7 +1265,9 @@ def main():
             else:
                 content = reports.html_report(report, SECTIONS, policy.kernel_lines(kernel))
             reports.write_new(output, content)
-            print('Report saved',ascii(str(output)),file=sys.stderr)
+    monitor.finish()
+    for output in a.output or []:
+        print('Report saved',ascii(str(output)),file=sys.stderr)
     if a.json:
         print(json.dumps(report, indent=2))
     else:
@@ -1102,6 +1278,9 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        print('Watchroot interrupted. Scan incomplete.',file=sys.stderr)
+        sys.exit(130)
     except (OSError, ValueError, RecursionError) as error:
         print('Watchroot error:', ascii(str(error)), file=sys.stderr)
         sys.exit(2)

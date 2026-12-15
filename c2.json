@@ -1,0 +1,40 @@
+{
+  "ed25519": "uvUvaGzAtsVaPpyl84DzvdQ3YiGaXsVe8LN2FgPnFIVyAH5ihPiIMNm/+nsCDdcHQTZmGD72Z07ktFn7odEUAA==",
+  "format": "watchroot-c2-signed-1",
+  "payload": {
+    "as_of": "2026-12-14",
+    "expires": "2026-12-22",
+    "indicators": [
+      {
+        "confidence": "high",
+        "expires": "2026-12-25",
+        "family": "TDGate",
+        "observed": "2026-12-11",
+        "source": "https://cyfar.ca/engagements/tdgates-operator-server-c2-rotations-and-shared-nemesiis-sources",
+        "type": "domain",
+        "value": "888317.xyz"
+      },
+      {
+        "confidence": "medium",
+        "expires": "2026-12-22",
+        "family": "CyberStrikeAI incident console",
+        "observed": "2026-12-01",
+        "source": "https://www.microsoft.com/en-us/security/blog/2026/12/01/threat-actors-use-ai-assisted-framework-to-target-linux-systems-cyberstrike/",
+        "type": "domain",
+        "value": "internet-money.xyz"
+      },
+      {
+        "confidence": "medium",
+        "expires": "2026-12-22",
+        "family": "CyberStrikeAI incident console",
+        "observed": "2026-12-01",
+        "source": "https://www.microsoft.com/en-us/security/blog/2026/12/01/threat-actors-use-ai-assisted-framework-to-target-linux-systems-cyberstrike/",
+        "type": "ip",
+        "value": "2.26.80.51"
+      }
+    ],
+    "repository": "kkacsec/watchroot",
+    "revision": 1
+  },
+  "sha256": "8dca73260172a526cfa09a0e7826452c3341794653c13a44248c1529714ae8bf"
+}

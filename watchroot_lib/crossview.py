@@ -168,7 +168,7 @@ def identity(path,pid):
         return None
 
 
-def pid_sample(proc,groups):
+def pid_sample(proc,groups,progress=None,sample=0):
     before={int(x) for x in os.listdir(proc) if x.isdigit()}
     if not before or len(before)>MAX_ENTRIES:
         raise ValueError('no bounded procfs PID view')
@@ -180,7 +180,9 @@ def pid_sample(proc,groups):
         raise ValueError('too many process candidates')
     observed=set()
     denied=0
-    for pid in candidates:
+    for pos,pid in enumerate(candidates):
+        if progress and pos%64==0:
+            progress.step(pos+sample*len(candidates),2*len(candidates))
         state=exists(pid)
         if state is None:
             denied+=1
@@ -198,16 +200,18 @@ def pid_sample(proc,groups):
 
 def processes(scan,proc=Path('/proc'),groups=Path('/sys/fs/cgroup')):
     try:
-        a,groups_a,denied,n=pid_sample(proc,groups)
+        a,groups_a,denied,n=pid_sample(proc,groups,scan.monitor,0)
         time.sleep(.04)
-        b,groups_b,more,m=pid_sample(proc,groups)
+        b,groups_b,more,m=pid_sample(proc,groups,scan.monitor,1)
         persistent=sorted(a & b)
-        scan.counts['pid_probes']=n+m
+        scan.counts.update(pid_probes=n+m,pid_denied=denied+more)
+        scan.inventory['pid_samples']=dict(candidates=[n,m],denied=[denied,more],
+                                          cgroup_v2=[groups_a,groups_b],hole_ceiling=4096)
         if groups_a and groups_b:
             scan.note('cgroup_view','OBSERVED','Two snapshots of the visible cgroup v2 hierarchy')
         else:
             scan.note('cgroup_view','UNSUPPORTED','No consistent cgroup v2 view. Direct checks only.')
-        scan.note('process_views','NO MATCH',f'Two bounded samples, {n+m} candidate checks')
+        scan.note('process_views','NO MATCH',f'Two bounded samples, {n+m} checks including repeats, {denied+more} denied. Holes through PID 4096 plus visible cgroup candidates.')
         if denied or more:
             scan.problem('process_views','PID visibility','permission-limited process probes')
         if persistent:

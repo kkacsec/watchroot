@@ -191,6 +191,7 @@ def record(scan,pid,exe,data):
         scan.counts['isolated_processes']+=1
     if data['rings']:
         scan.counts['io_uring_handles']+=data['rings']
+        scan.counts['ring_processes']+=1
     if POWERFUL.intersection(data['caps']):
         scan.counts['powerful_processes']+=1
     if data['different'] or data['rings'] or POWERFUL.intersection(data['caps']):
@@ -244,6 +245,7 @@ def bpf_rows(kind):
 def bpf(scan):
     programs=[]
     failed=0
+    scan.inventory['bpf_collector']='bpftool'
     for kind,rule in [('prog','bpf_programs'),('map','bpf_maps'),('link','bpf_links'),('perf','bpf_attachments')]:
         try:
             rows=bpf_rows(kind)
@@ -262,13 +264,8 @@ def bpf(scan):
                 scan.problem(rule,kind,'report limited to 2048 entries')
         except ToolMissing as err:
             if kind=='prog':
-                # All five checks depend on this single executable. Keep the gap
-                # and the individual statuses without retrying a missing tool.
-                for test in sorted(BPF_RULES):
-                    scan.mark_rule(test)
-                    scan.note(test,'UNAVAILABLE','')
-                scan.problem(rule,'eBPF inventory',
-                             f'{err}. {len(BPF_RULES)} eBPF checks could not run.')
+                from . import kernel_ids
+                kernel_ids.fallback(scan,err)
                 return
             scan.note(rule,'UNAVAILABLE',str(err))
             scan.problem(rule,kind,err)
@@ -292,7 +289,8 @@ def bpf(scan):
     examined=0
     helper_error=False
     deadline=time.monotonic()+15
-    for row in programs:
+    for pos,row in enumerate(programs):
+        scan.monitor.step(pos,min(len(programs),128))
         pid=row.get('id')
         if type(pid)!=int or not 1<=pid<2**32:
             scan.problem('bpf_programs','bpftool','invalid program identifier')

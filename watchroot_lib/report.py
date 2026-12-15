@@ -4,6 +4,8 @@ import html
 import json
 import os
 
+from . import releases
+
 ORGANIZATION = 'AC Information Security'
 WEBSITE = 'https://www.acsecurity.eu'
 BRAND = ORGANIZATION+'  |  '+WEBSITE
@@ -133,6 +135,11 @@ def html_report(r, sections, kernel_lines):
            '<div class="brand"><svg aria-hidden="true" width="27" height="31" viewBox="0 0 28 32" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2 26 6v9q0 9-12 15Q2 24 2 15V6Z"/><path d="m7 11 3 9 4-6 4 6 3-9"/></svg>',
            'WATCHROOT <small>v'+esc(r['version'])+'</small></div><time>'+esc(stamp)+'</time></div></header><main>',
            '<p class="disclaimer">'+esc(DISCLAIMER)+'</p>']
+    if r.get('evidence_trust'):
+        out.append('<p class="disclaimer">'+esc(r['evidence_trust']['detail'])+'</p>')
+    notice = releases.lines(r.get('application'))
+    if notice:
+        out.append('<aside class="notice">'+'<br>'.join(esc(line) for line in notice)+'</aside>')
     warnings = r.get('tool_warnings', [])
     if warnings:
         out.append('<aside class="notice"><strong>WARNING &nbsp; '+esc(warning_title(warnings))+'</strong>')
@@ -160,7 +167,7 @@ def html_report(r, sections, kernel_lines):
         if r['gaps']:
             text += ' Review the coverage gaps below.'
         out.append('<div class="panel empty">'+text+'</div>')
-    for n,item in enumerate(r['findings'],1):
+    for n,item in enumerate(r.get('grouped_findings',r['findings']),1):
         state = {'high':'HIGH','medium':'WARNING','info':'INFO'}[item['level']]
         title = item['rule'].replace('_',' ').capitalize()
         out.append('<article><div class="line" style="border:0;padding:0"><h3><span class="number">'+
@@ -204,8 +211,10 @@ def html_report(r, sections, kernel_lines):
     out.append('</section><h2 id="gaps">Coverage gaps <span>'+str(len(r['gaps']))+'</span></h2><section class="panel">')
     if not r['gaps']:
         out.append('<div class="empty">No coverage errors were recorded.</div>')
-    for path,error in sorted(r['gaps']):
-        out.append('<div class="gap"><code>'+esc(path)+'</code><p>'+esc(error)+'</p></div>')
+    from .evidence import grouped_gaps
+    for group in grouped_gaps(r['gaps']):
+        out.append('<div class="gap"><code>'+esc(group['count'])+' x '+esc(group['reason'])+'</code><p>'+
+                   esc(', '.join(group['paths']))+'</p></div>')
     out.append('</section><h2 id="scope">Scan details</h2><section class="panel"><div class="note"><dl>')
     details = [('Inspection', 'Deep' if r['deep'] else 'Standard'),
                ('Packages',r['inventory'].get('package_manager','Unavailable' if r['verify_packages'] else 'Off')),
@@ -216,7 +225,14 @@ def html_report(r, sections, kernel_lines):
                ('Additional paths', ', '.join(r['extra']) or 'None'),
                ('Baseline', 'Compared' if r['compared'] else 'Skipped'),
                ('X11 setup', str(c['routine_temp_refs'])+' recognized references')]
+    details.extend([('File scope','Full' if r.get('full') else 'Targeted'),
+                    ('Bytes read',c.get('bytes_read',0)),
+                    ('Additional ZQAgent scanner hashes',r.get('supplemental_zqagent',0)),
+                    ('C2 inventory',json.dumps(r.get('c2')) if r.get('c2') else 'Outside scope'),
+                    ('BPF collector',r['inventory'].get('bpf_collector','Outside scope'))])
+    if r.get('full'):
+        details.append(('Excluded entries',json.dumps(r["inventory"].get('excluded',{}))))
     for title, value in details:
         out.append('<dt>'+esc(title)+'</dt><dd>'+esc(value)+'</dd>')
-    out.append('</dl></div></section><footer>Private report. Inspect findings and coverage before acting. A targeted scan cannot establish that the host is free of malware.</footer></main></body></html>')
+    out.append('</dl></div></section><footer>Private report. Inspect findings and coverage before acting. A scan cannot establish that the host is free of malware.</footer></main></body></html>')
     return '\n'.join(out)+'\n'
