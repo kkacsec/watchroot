@@ -23,3 +23,8 @@ baseline*.json
 !examples/sample-report.txt
 !examples/sample-report.html
 !examples/exceptions.json
+
+.DS_Store
+export/
+watchroot-????-??-??-*.json
+*.jsonl
